@@ -13,10 +13,13 @@ npm test         # testes de física e da prova (headless, Node)
 | Pasta | O quê |
 |---|---|
 | `src/sim/carConfig.ts` | Todos os parâmetros do carro (massa, curva de torque, marchas, embreagem, pneus, suspensão). Para outro carro (ex.: Mobi), crie outro objeto `CarConfig`. |
-| `src/sim/powertrain.ts` | Motor (marcha lenta, freio-motor, apagar, partida, tranco), embreagem com patinagem, câmbio (arranha sem embreagem), diferencial aberto, giro das rodas e força longitudinal dos pneus. Roda a 1 kHz. Não depende de Rapier: dá pra testar isolado. |
-| `src/sim/vehicle.ts` | Suspensão por raycast, pneu lateral (Pacejka simplificado + “cerdas” para não escorregar parado), Ackermann, arrasto. Aplica forças no corpo rígido do Rapier. |
+| `src/sim/powertrain.ts` | Motor (marcha lenta, freio-motor, apagar, partida, tranco), embreagem com patinagem, câmbio (arranha sem embreagem), diferencial aberto, semi-eixos, ABS, servo-freio (acaba com o motor apagado), calor da embreagem, giro das rodas e pneus. Roda a 1 kHz. Não depende de Rapier: dá pra testar isolado. |
+| `src/sim/pneu.ts` | Pneu com escorregamento combinado: a carcaça deforma (relaxação) e as duas direções dividem um círculo de atrito. Parado, o mesmo modelo segura como mola. |
+| `src/sim/piso.ts` | Irregularidade do asfalto (poucos milímetros) debaixo de cada roda. |
+| `src/sim/vehicle.ts` | Suspensão, rodas com massa própria e pneu elástico, contato com quinas (subir a guia), Ackermann, folga elástica da direção, arrasto. Aplica forças no corpo rígido do Rapier. |
 | `src/sim/simulation.ts` | Mundo Rapier a 200 Hz. |
 | `tests/desempenho.test.ts` | Mede 0–100, retomadas, velocidade máxima, frenagem 100–0 (ABS) e aderência lateral (g), e confere com faixas de carros reais. `npx vitest run tests/desempenho.test.ts --silent=false` imprime a tabela e o mapa pedal → torque. |
+| `tests/dinamica.test.ts` | Curva do pneu, círculo de atrito, guia de 15 cm, subesterço (°/g), freio de mão na curva, servo-freio, calor da embreagem e conforto. `npx vitest run tests/dinamica.test.ts --silent=false` imprime as medições. |
 | `src/render/cabeca.ts`, `tests/cabeca.test.ts` | Cabeça do motorista no cockpit: mola do pescoço contra a força G (freada, curva, lombada), vibração do motor (lenta, 3 cilindros) e da rua, trancos ao pegar/apagar/bater. Intensidade em Opções → “Movimento da cabeça” (0 = câmera presa). |
 | `src/world/parser.ts` | Lê qualquer cena three.js/GLB pelas **convenções de nome** abaixo. |
 | `src/world/autoescola.ts` | Pista da autoescola, gerada da planta (`assets-fonte/mapa-autoescola.png`) por `node scripts/gerar-mapa.mjs`: textura do chão + grade de calçadas/meio-fio (15 cm). Baliza, faixas de pedestre, zonas de PARE e spawn ficam aqui. |
@@ -28,6 +31,8 @@ npm test         # testes de física e da prova (headless, Node)
 | `src/world/vias.ts` | Linhas centrais das faixas (gerado por `node scripts/gerar-vias.mjs`). |
 | `src/world/autoescola/divisoria.json` | Centro da linha amarela contínua do anel, medido na textura (`node scripts/gerar-divisoria.mjs`). A falta de transpor a linha usa ele: conta quando o pneu passa da tinta. |
 | `src/world/chaoShader.ts`, `src/world/autoescola/campos.png` | Chão desenhado no shader: `campos.png` (gerado junto com `chao.png`) guarda a cobertura de tinta branca/amarela e de calçada/grama; o shader corta as bordas com antisserrilhado e põe granulado do asfalto, grama e juntas da calçada em metros. `chao.png` continua sendo usado no mapa do relatório e pelos scripts. |
+| `src/world/acabamento.ts` | Desgaste das faixas (trilha dos pneus, óleo) e tufos de grama, gerados ao carregar. |
+| `src/render/reflexos.ts`, `src/render/composicao.ts` | Reflexo da cena na pintura e nos vidros, sombra de contato, e o halo das luzes (só na qualidade alta). |
 | `src/world/trafego.ts` | Carros e pedestres controlados pelo jogo. |
 | `src/world/modelosCarros.ts`, `public/carros/` | Carros do trânsito: [Car Kit da Kenney](https://kenney.nl/assets/car-kit) (CC0). Cor da pintura trocada no shader (célula do atlas), lanternas acendem no freio, setas nos cantos. Nos testes (sem navegador) o trânsito usa os carros simples. |
 | `src/audio/somCarro.ts` | Som sintetizado do motor, pneus, rodagem e eventos (marcha, freio de mão, cinto, seta, batida). |

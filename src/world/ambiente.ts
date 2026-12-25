@@ -1,12 +1,11 @@
 // Cenário procedural reutilizável: árvores, prédios/casas, postes de
-// iluminação, muros e o céu (Sky físico + sol com sombra + névoa no horizonte).
+// iluminação, muros e o céu (gradiente com nuvens + sol com sombra + névoa no horizonte).
 //
 // Nada de assets baixados: geometria gerada e texturas em CanvasTexture.
 // Unidades em metros, +Y para cima. Materiais e texturas são compartilhados
 // (cache) para manter as chamadas de desenho e a memória baixas.
 
 import * as THREE from 'three';
-import { Sky } from 'three/examples/jsm/objects/Sky.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 
 // ---------------------------------------------------------------------------
@@ -113,6 +112,30 @@ let _matTronco: THREE.MeshStandardMaterial | null = null;
 let _matFolhaInt: THREE.MeshStandardMaterial | null = null;
 let _matFolhaExt: THREE.MeshStandardMaterial | null = null;
 
+/**
+ * Folha deixa passar luz: o lado contra o sol fica verde-claro, não preto. Soma uma parte da
+ * luz do sol “dando a volta” na copa. E usa a normal da copa nos dois lados do triângulo (o
+ * padrão inverte a normal no verso, o que enchia a árvore de manchas pretas).
+ */
+function folhagemTranslucida(mat: THREE.MeshStandardMaterial): void {
+  mat.onBeforeCompile = (sh) => {
+    sh.fragmentShader = sh.fragmentShader
+      .replace('#include <normal_fragment_begin>', '#include <normal_fragment_begin>\n  normal = normalize( vNormal ); nonPerturbedNormal = normal;')
+      .replace(
+        '#include <lights_fragment_end>',
+        `#include <lights_fragment_end>
+        #if NUM_DIR_LIGHTS > 0
+        {
+          float nl = dot( normal, directionalLights[ 0 ].direction );
+          float volta = clamp( ( nl + 0.7 ) / 1.7, 0.0, 1.0 );
+          reflectedLight.directDiffuse += directionalLights[ 0 ].color * volta * vec3( 0.34, 0.36, 0.2 ) * BRDF_Lambert( material.diffuseColor );
+        }
+        #endif`,
+      );
+  };
+  mat.customProgramCacheKey = () => 'folhagem';
+}
+
 function materiaisArvore() {
   if (!_matTronco) {
     _matTronco = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, metalness: 0 });
@@ -125,6 +148,8 @@ function materiaisArvore() {
       roughness: 0.82,
       metalness: 0,
     });
+    folhagemTranslucida(_matFolhaInt);
+    folhagemTranslucida(_matFolhaExt);
   }
   return { tronco: _matTronco!, int: _matFolhaInt!, ext: _matFolhaExt! };
 }
@@ -247,8 +272,8 @@ function troncoGeo(
   return ng;
 }
 
-const CORES_FOLHA = [0x4f7a2c, 0x3d6b2a, 0x5b8a34, 0x46713a, 0x6a8f3a, 0x3f5f2e];
-const CORES_CASCA = [0x5b4b3d, 0x6a5848, 0x4d4239, 0x726555];
+const CORES_FOLHA = [0x6c9a3c, 0x5a8a38, 0x7aa644, 0x628c46, 0x88a848, 0x587f3c];
+const CORES_CASCA = [0x7a6654, 0x8a7560, 0x6b5c4f, 0x938470];
 
 /** Gera a geometria de uma árvore (folhosa ou conífera) com altura total `altura`. */
 function geometriaArvore(semente: number, altura: number): GeoArvore {
@@ -1177,31 +1202,93 @@ export function criarCerca(comprimento: number): THREE.Group {
 
 export type Horario = 'dia' | 'entardecer' | 'noite';
 
+/** Ruído de valor que se repete, para as nuvens saírem de poucas leituras de textura. */
+function texturaRuido(): THREE.DataTexture {
+  const N = 256;
+  const r = rng(2024);
+  const d = new Uint8Array(N * N);
+  for (let i = 0; i < d.length; i++) d[i] = Math.floor(r() * 256);
+  const t = new THREE.DataTexture(d, N, N, THREE.RedFormat);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.magFilter = t.minFilter = THREE.LinearFilter;
+  t.needsUpdate = true;
+  return t;
+}
+
 /**
- * O Sky (Preetham) foi calibrado para exposição ~0,5. Em vez de baixar a
- * exposição global (o que escureceria tudo o resto), escalamos a radiância do
- * próprio céu e usamos exposição 1 com intensidades de luz "normais".
- *
- * O shader também ganha um céu noturno (gradiente azul-marinho + halo da lua)
- * misturado por `noite` (0..1), para a transição dia → noite ser contínua.
+ * Céu desenhado por cores (zênite, horizonte, brilho do sol) com nuvens. O horizonte é
+ * exatamente a cor da névoa: o fundo da cidade some no céu sem uma faixa branca.
+ * À noite mistura o gradiente azul-marinho com o halo da lua.
  */
-const ESCALA_CEU = 0.55;
-function escalarCeu(ceu: Sky): void {
-  const m = ceu.material;
-  m.uniforms.escalaCeu = { value: ESCALA_CEU };
-  m.uniforms.noite = { value: 0 };
-  m.uniforms.corZeniteNoite = { value: new THREE.Color(0x01030a) };
-  m.uniforms.corHorizonteNoite = { value: new THREE.Color(0x111a30) };
-  m.uniforms.direcaoLua = { value: new THREE.Vector3(0, 1, 0) };
-  m.fragmentShader =
-    'uniform float escalaCeu;\nuniform float noite;\nuniform vec3 corZeniteNoite;\nuniform vec3 corHorizonteNoite;\nuniform vec3 direcaoLua;\n' +
-    m.fragmentShader.replace(
-      'gl_FragColor = vec4( texColor, 1.0 );',
-      `vec3 corNoite = mix( corHorizonteNoite, corZeniteNoite, pow( clamp( direction.y, 0.0, 1.0 ), 0.5 ) );
-      float dl = max( dot( direction, direcaoLua ), 0.0 );
-      corNoite += vec3( 0.55, 0.62, 0.8 ) * ( pow( dl, 600.0 ) * 0.06 + pow( dl, 40.0 ) * 0.012 );
-      gl_FragColor = vec4( mix( texColor * escalaCeu, corNoite, noite ), 1.0 );`,
-    );
+function criarCeu(): THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial> {
+  const mat = new THREE.ShaderMaterial({
+    side: THREE.BackSide,
+    depthWrite: false,
+    fog: false,
+    uniforms: {
+      uRuido: { value: texturaRuido() },
+      uZenite: { value: new THREE.Color() },
+      uHorizonte: { value: new THREE.Color() },
+      uCorSol: { value: new THREE.Color() },
+      uSol: { value: new THREE.Vector3(0, 1, 0) },
+      uDisco: { value: 1 },
+      uNuvens: { value: 0.4 },
+      uNoite: { value: 0 },
+      uLua: { value: new THREE.Vector3(0, 1, 0) },
+      uTempo: { value: 0 },
+    },
+    vertexShader: /* glsl */ `
+      varying vec3 vDir;
+      void main() {
+        vDir = position;
+        // só a rotação da câmera: o céu fica sempre no infinito
+        vec4 p = projectionMatrix * vec4( mat3( modelViewMatrix ) * position, 1.0 );
+        gl_Position = p.xyww;
+      }`,
+    fragmentShader: /* glsl */ `
+      uniform sampler2D uRuido;
+      uniform vec3 uZenite, uHorizonte, uCorSol, uSol, uLua;
+      uniform float uDisco, uNuvens, uNoite, uTempo;
+      varying vec3 vDir;
+      float n2( vec2 p ) {
+        vec2 i = floor( p ), f = fract( p );
+        f = f * f * ( 3.0 - 2.0 * f );
+        return texture2D( uRuido, ( i + f + 0.5 ) / 256.0 ).r;
+      }
+      float fbm( vec2 p ) {
+        float s = 0.0, a = 0.5;
+        for ( int i = 0; i < 5; i ++ ) { s += a * n2( p ); p = mat2( 1.6, 1.2, -1.2, 1.6 ) * p + 7.3; a *= 0.5; }
+        return s;
+      }
+      void main() {
+        vec3 d = normalize( vDir );
+        float h = max( d.y, 0.0 );
+        vec3 cor = mix( uHorizonte, uZenite, 1.0 - pow( 1.0 - h, 3.2 ) );
+        float ds = max( dot( d, uSol ), 0.0 );
+        cor += uCorSol * ( pow( ds, 6.0 ) * 0.10 + pow( ds, 60.0 ) * 0.22 );
+        // nuvens num plano alto, sumindo no horizonte
+        if ( h > 0.015 ) {
+          vec2 q = d.xz / ( h + 0.12 ) * 1.5 + uTempo * 0.004;
+          float n = fbm( q );
+          float c = smoothstep( 1.0 - uNuvens, 1.32 - uNuvens, n + 0.18 );
+          // lado do sol claro, base mais cinza
+          float luz = clamp( 0.72 + 1.6 * ( n - fbm( q + uSol.xz * 0.35 ) ), 0.45, 1.05 );
+          vec3 nuvem = mix( uHorizonte * 0.86, vec3( 0.92 ) + uCorSol * 0.12, luz ) * mix( vec3( 1.0 ), uCorSol + 0.35, 0.35 );
+          cor = mix( cor, nuvem, c * 0.85 * smoothstep( 0.015, 0.2, h ) );
+        }
+        cor += uCorSol * smoothstep( 0.99965, 0.99985, dot( d, uSol ) ) * 12.0 * uDisco;
+        vec3 noite = mix( vec3( 0.0056, 0.0103, 0.0296 ), vec3( 0.0003, 0.0009, 0.003 ), pow( h, 0.5 ) );
+        float dl = max( dot( d, uLua ), 0.0 );
+        noite += vec3( 0.55, 0.62, 0.8 ) * ( pow( dl, 600.0 ) * 0.06 + pow( dl, 40.0 ) * 0.012 );
+        gl_FragColor = vec4( mix( cor, noite, uNoite ), 1.0 );
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      }`,
+  });
+  const m = new THREE.Mesh(new THREE.IcosahedronGeometry(100, 3) as THREE.BufferGeometry, mat);
+  m.frustumCulled = false;
+  m.name = 'ceu';
+  return m;
 }
 
 /** Direção (unitária, apontando PARA a fonte) a partir de elevação e azimute em graus. */
@@ -1229,11 +1316,9 @@ interface EstadoCeu {
   nevoaPerto: number;
   nevoaLonge: number;
   exposicao: number;
-  escalaCeu: number;
-  turbidez: number;
-  rayleigh: number;
-  mie: number;
-  mieG: number;
+  zenite: THREE.Color;
+  /** Cor do céu perto do sol (disco e halo). */
+  corSolCeu: THREE.Color;
   nuvens: number;
   ambiente: number; // multiplica environmentIntensity
   noite: number; // céu noturno, estrelas e lua
@@ -1251,6 +1336,8 @@ function clonarEstado(e: EstadoCeu): EstadoCeu {
     hemiCeu: e.hemiCeu.clone(),
     hemiChao: e.hemiChao.clone(),
     nevoa: e.nevoa.clone(),
+    zenite: e.zenite.clone(),
+    corSolCeu: e.corSolCeu.clone(),
   };
 }
 
@@ -1262,22 +1349,21 @@ function misturarEstado(a: EstadoCeu, b: EstadoCeu, t: number, out: EstadoCeu): 
   out.hemiCeu.lerpColors(a.hemiCeu, b.hemiCeu, t);
   out.hemiChao.lerpColors(a.hemiChao, b.hemiChao, t);
   out.nevoa.lerpColors(a.nevoa, b.nevoa, t);
+  out.zenite.lerpColors(a.zenite, b.zenite, t);
+  out.corSolCeu.lerpColors(a.corSolCeu, b.corSolCeu, t);
   for (const k of [
-    'intLuz', 'intHemi', 'nevoaPerto', 'nevoaLonge', 'exposicao', 'escalaCeu', 'turbidez', 'rayleigh',
-    'mie', 'mieG', 'nuvens', 'ambiente', 'noite', 'janelas', 'lampadas', 'raioSombra',
+    'intLuz', 'intHemi', 'nevoaPerto', 'nevoaLonge', 'exposicao', 'nuvens', 'ambiente', 'noite', 'janelas', 'lampadas', 'raioSombra',
   ] as const) out[k] = l(a[k], b[k]);
 }
 
 function aplicarUniformesCeu(u: Record<string, THREE.IUniform>, e: EstadoCeu): void {
-  u.sunPosition.value.copy(e.solCeu);
-  u.turbidity.value = e.turbidez;
-  u.rayleigh.value = e.rayleigh;
-  u.mieCoefficient.value = e.mie;
-  u.mieDirectionalG.value = e.mieG;
-  u.cloudCoverage.value = e.nuvens;
-  u.escalaCeu.value = e.escalaCeu;
-  u.noite.value = e.noite;
-  u.direcaoLua.value.copy(e.luz);
+  u.uSol.value.copy(e.solCeu);
+  u.uZenite.value.copy(e.zenite);
+  u.uHorizonte.value.copy(e.nevoa);
+  u.uCorSol.value.copy(e.corSolCeu);
+  u.uNuvens.value = e.nuvens;
+  u.uNoite.value = e.noite;
+  u.uLua.value.copy(e.luz);
 }
 
 /** Lua: disco com mares escuros e um halo suave (textura de canvas). */
@@ -1352,37 +1438,6 @@ function criarEstrelas(raio: number): THREE.Points<THREE.BufferGeometry, THREE.P
   return p;
 }
 
-/** Média da cor do horizonte de um céu (para a névoa casar com o fundo). */
-function corDoHorizonte(renderer: THREE.WebGLRenderer, cenaCeu: THREE.Scene, padrao: THREE.Color): THREE.Color {
-  try {
-    const rt = new THREE.WebGLCubeRenderTarget(16, { type: THREE.FloatType });
-    const cubo = new THREE.CubeCamera(0.1, 10000, rt);
-    cubo.update(renderer, cenaCeu);
-    const buf = new Float32Array(16 * 4 * 4);
-    const soma = new THREE.Vector3();
-    let n = 0;
-    for (const face of [0, 1, 4, 5]) {
-      renderer.readRenderTargetPixels(rt, 0, 6, 16, 4, buf, face);
-      for (let i = 0; i < buf.length; i += 4) {
-        if (Number.isFinite(buf[i]) && buf[i] > 0) {
-          soma.x += buf[i];
-          soma.y += buf[i + 1];
-          soma.z += buf[i + 2];
-          n++;
-        }
-      }
-    }
-    rt.dispose();
-    if (n > 8) {
-      soma.divideScalar(n);
-      return new THREE.Color().setRGB(soma.x, soma.y, soma.z, THREE.LinearSRGBColorSpace);
-    }
-  } catch {
-    /* mantém a cor padrão */
-  }
-  return padrao.clone();
-}
-
 export interface Ceu {
   /** Luz direcional principal: o sol de dia, a lua à noite (sempre a mesma luz, com sombra). */
   sol: THREE.DirectionalLight;
@@ -1391,16 +1446,18 @@ export interface Ceu {
   /** Troca o horário. Com `suave` (padrão), mistura em ~1 s (avança em `atualizarSombra`). */
   definirHorario(h: Horario, suave?: boolean): void;
   readonly horario: Horario;
+  /** Ainda misturando do horário anterior para o atual. */
+  readonly emTransicao: boolean;
 }
 
 /**
- * Configura céu físico (Preetham, com nuvens procedurais do próprio shader),
+ * Configura o céu (gradiente por horário com nuvens),
  * sol direcional com sombra que acompanha `alvo`, luz hemisférica de
  * preenchimento, mapa de ambiente (PMREM do céu), névoa com a cor do
- * horizonte e tone mapping ACES + saída sRGB no renderer. Começa de dia.
+ * horizonte e tone mapping Neutral (cores fiéis, sem lavar) + saída sRGB no renderer. Começa de dia.
  */
 export function configurarCeu(cena: THREE.Scene, renderer: THREE.WebGLRenderer): Ceu {
-  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMapping = THREE.NeutralToneMapping;
   renderer.toneMappingExposure = 1.0;
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.shadowMap.enabled = true;
@@ -1409,141 +1466,115 @@ export function configurarCeu(cena: THREE.Scene, renderer: THREE.WebGLRenderer):
   // ---- estados de cada horário (a névoa de dia/entardecer vem do próprio céu, abaixo)
   const ESTADOS: Record<Horario, EstadoCeu> = {
     dia: {
-      luz: direcaoDe(36, 215), // tarde agradável
-      solCeu: direcaoDe(36, 215),
-      corLuz: new THREE.Color(0xffeedd),
-      intLuz: 3.0,
-      hemiCeu: new THREE.Color(0xe6eef7),
-      hemiChao: new THREE.Color(0x8c7a5c),
-      intHemi: 1.7,
-      nevoa: new THREE.Color(0xbcd0e0),
-      nevoaPerto: 90,
-      nevoaLonge: 480,
-      exposicao: 1.0,
-      escalaCeu: ESCALA_CEU,
-      turbidez: 2.4,
-      rayleigh: 1.8,
-      mie: 0.004,
-      mieG: 0.82,
-      nuvens: 0.38,
+      luz: direcaoDe(42, 215), // tarde agradável
+      solCeu: direcaoDe(42, 215),
+      corLuz: new THREE.Color(0xfff0dc),
+      intLuz: 3.3,
+      hemiCeu: new THREE.Color(0xe8edf2),
+      hemiChao: new THREE.Color(0x9a8a70),
+      intHemi: 0.9,
+      nevoa: new THREE.Color(0xc3d6e6),
+      nevoaPerto: 70,
+      nevoaLonge: 420,
+      exposicao: 0.95,
+      zenite: new THREE.Color(0x3f7fcb),
+      corSolCeu: new THREE.Color(0xfff2d8),
+      nuvens: 0.52,
       ambiente: 1,
       noite: 0,
       janelas: 0,
       lampadas: 0,
-      raioSombra: 2.5,
+      raioSombra: 1.6,
     },
     entardecer: {
       // hora dourada: sol baixo a oeste-sudoeste, sombras compridas
-      luz: direcaoDe(12, 250),
-      solCeu: direcaoDe(2.5, 250),
-      corLuz: new THREE.Color(0xffa260),
-      intLuz: 3.0,
-      hemiCeu: new THREE.Color(0xb8b4d0),
-      hemiChao: new THREE.Color(0x7a5c44),
-      intHemi: 1.3,
-      nevoa: new THREE.Color(0xd9a07a),
-      nevoaPerto: 70,
-      nevoaLonge: 420,
-      exposicao: 1.08,
-      escalaCeu: 0.62,
-      turbidez: 9,
-      rayleigh: 3.2,
-      mie: 0.009,
-      mieG: 0.9,
-      nuvens: 0.42,
-      ambiente: 0.7,
+      luz: direcaoDe(14, 250),
+      solCeu: direcaoDe(5, 250),
+      corLuz: new THREE.Color(0xffb880),
+      intLuz: 3.4,
+      hemiCeu: new THREE.Color(0xc4c8dc),
+      hemiChao: new THREE.Color(0x857060),
+      intHemi: 0.8,
+      nevoa: new THREE.Color(0xe9c0a2),
+      nevoaPerto: 60,
+      nevoaLonge: 400,
+      exposicao: 1.0,
+      zenite: new THREE.Color(0x4f74b4),
+      corSolCeu: new THREE.Color(0xff9a4a),
+      nuvens: 0.48,
+      ambiente: 0.9,
       noite: 0,
       janelas: 0.35,
       lampadas: 0,
-      raioSombra: 3,
+      raioSombra: 2,
     },
     noite: {
       // luar: azulado, fraco, ainda com sombra macia
       luz: direcaoDe(42, 135),
       solCeu: direcaoDe(-12, 260),
       corLuz: new THREE.Color(0x9db4ff),
-      intLuz: 0.32,
+      intLuz: 0.5,
       hemiCeu: new THREE.Color(0x3b4f80),
       hemiChao: new THREE.Color(0x1a1714),
-      intHemi: 0.28,
+      intHemi: 0.32,
       nevoa: new THREE.Color(0x0e1424),
       nevoaPerto: 40,
       nevoaLonge: 340,
-      exposicao: 1.15,
-      escalaCeu: ESCALA_CEU,
-      turbidez: 2.4,
-      rayleigh: 1.8,
-      mie: 0.004,
-      mieG: 0.82,
+      exposicao: 2.1,
+      zenite: new THREE.Color(0x01030a),
+      corSolCeu: new THREE.Color(0x202840),
       nuvens: 0.25,
-      ambiente: 0.12,
+      ambiente: 0.5,
       noite: 1,
       janelas: 1,
       lampadas: 1,
-      raioSombra: 5,
+      raioSombra: 3,
     },
   };
 
-  const ceu = new Sky();
-  ceu.name = 'ceu';
-  escalarCeu(ceu);
-  ceu.scale.setScalar(4000);
-  ceu.frustumCulled = false;
+  const ceu = criarCeu();
   const u = ceu.material.uniforms;
-  u.cloudDensity.value = 0.5;
-  u.cloudElevation.value = 0.55;
-  u.cloudScale.value = 0.00022;
-  u.time.value = 37;
-  ceu.renderOrder = -1000;
+  ceu.renderOrder = 1000; // por último entre os opacos: só pinta onde não tem nada na frente
   aplicarUniformesCeu(u, ESTADOS.dia);
 
-  // --- mapa de ambiente + cor do horizonte, a partir do céu sem disco solar ---
+  // --- mapa de ambiente: o céu (sem o disco do sol) com um chão neutro embaixo
   const cenaCeu = new THREE.Scene();
-  const ceuEnv = new Sky();
-  ceuEnv.scale.setScalar(4000);
-  escalarCeu(ceuEnv);
-  ceuEnv.material.uniforms = THREE.UniformsUtils.clone(u);
-  ceuEnv.material.uniforms.showSunDisc.value = 0;
+  const ceuEnv = criarCeu();
+  ceuEnv.material.uniforms.uDisco.value = 0;
   cenaCeu.add(ceuEnv);
-  // chão neutro no mapa de ambiente: sem ele o hemisfério de baixo também é
-  // "céu azul" e as sombras ficam azul-marinho
+  // sem o chão o hemisfério de baixo também é "céu azul" e as sombras ficam azul-marinho
+  const corChaoEnv = new THREE.Color();
   const chaoEnv = new THREE.Mesh(
-    new THREE.CircleGeometry(3000, 32).rotateX(-Math.PI / 2),
-    new THREE.MeshBasicMaterial({ color: new THREE.Color().setRGB(0.32, 0.29, 0.25, THREE.LinearSRGBColorSpace), fog: false }),
+    new THREE.CircleGeometry(60, 32).rotateX(-Math.PI / 2),
+    new THREE.MeshBasicMaterial({ color: corChaoEnv, fog: false }),
   );
   chaoEnv.position.y = -2;
-
-  ESTADOS.dia.nevoa = corDoHorizonte(renderer, cenaCeu, ESTADOS.dia.nevoa);
-  aplicarUniformesCeu(ceuEnv.material.uniforms, ESTADOS.entardecer);
-  // no entardecer a média do horizonte inclui o lado do sol: puxa um pouco para o lilás do lado oposto
-  ESTADOS.entardecer.nevoa = corDoHorizonte(renderer, cenaCeu, ESTADOS.entardecer.nevoa).lerp(new THREE.Color(0x8a7f9a), 0.25);
-  aplicarUniformesCeu(ceuEnv.material.uniforms, ESTADOS.dia);
-
   cenaCeu.add(chaoEnv);
-  // mapas de ambiente por horário (só se a cena ainda não tiver um próprio); o do entardecer é gerado na 1ª vez
   const envs: Partial<Record<Horario, THREE.Texture>> = {};
   const temEnvProprio = !!cena.environment;
   const gerarEnv = (h: Horario): THREE.Texture => {
-    aplicarUniformesCeu(ceuEnv.material.uniforms, ESTADOS[h]);
+    const e = ESTADOS[h];
+    aplicarUniformesCeu(ceuEnv.material.uniforms, e);
+    // chão iluminado pelo sol: devolve luz quente para cima
+    (chaoEnv.material as THREE.MeshBasicMaterial).color.copy(e.corLuz).multiply(new THREE.Color(0.3, 0.29, 0.25)).multiplyScalar(h === 'noite' ? 0.02 : 1);
     const pmrem = new THREE.PMREMGenerator(renderer);
-    const env = pmrem.fromScene(cenaCeu, 0, 0.1, 10000);
+    const env = pmrem.fromScene(cenaCeu, 0, 0.1, 1000);
     pmrem.dispose();
     return env.texture;
   };
   if (!temEnvProprio) {
     envs.dia = gerarEnv('dia');
-    envs.noite = envs.dia; // à noite só escurece
     cena.environment = envs.dia;
-    cena.environmentIntensity = 0.12;
+    cena.environmentIntensity = 0.75;
   }
   const intAmbienteBase = cena.environmentIntensity;
 
   cena.background = null;
   cena.add(ceu);
-  cena.fog = new THREE.Fog(ESTADOS.dia.nevoa.clone(), 90, 480);
+  cena.fog = new THREE.Fog(ESTADOS.dia.nevoa.clone(), 70, 420);
   const nevoa = cena.fog as THREE.Fog;
 
-  const hemi = new THREE.HemisphereLight(0xe6eef7, 0x8c7a5c, 1.7);
+  const hemi = new THREE.HemisphereLight(0xe8edf2, 0x9a8a70, 0.9);
   hemi.name = 'luzHemisferica';
   cena.add(hemi);
 
@@ -1640,6 +1671,7 @@ export function configurarCeu(cena: THREE.Scene, renderer: THREE.WebGLRenderer):
       aplicar(atual);
     }
     noturno.position.copy(alvo);
+    u.uTempo.value = performance.now() / 1000; // as nuvens andam devagar
 
     const dir = atual.luz;
     frente.copy(dir).negate();
@@ -1680,6 +1712,9 @@ export function configurarCeu(cena: THREE.Scene, renderer: THREE.WebGLRenderer):
     definirHorario,
     get horario() {
       return horario;
+    },
+    get emTransicao() {
+      return progresso < 1;
     },
   };
 }

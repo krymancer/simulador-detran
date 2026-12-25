@@ -2,6 +2,7 @@ import { Prova } from '../exam/exam';
 import { LIMITE_PONTOS, PONTOS } from '../exam/regras';
 import { EstadoEntrada } from '../input/input';
 import { Veiculo } from '../sim/vehicle';
+import { TEMP_CHEIRO, TEMP_PERDA } from '../sim/powertrain';
 
 const nomeMarcha = (m: number) => (m === -1 ? 'R' : m === 0 ? 'N' : String(m));
 
@@ -202,8 +203,13 @@ export class Hud {
     lig('freioMao', ent.freioDeMao);
 
     const pedida = ent.marcha !== tr.marchaEngatada ? `pedida: ${nomeMarcha(ent.marcha)}${tr.arranhando ? ' — pise na embreagem!' : ''}` : '';
-    r.extra.textContent = [`câmera: ${camera}`, pedida, tr.patinando ? 'embreagem patinando' : ''].filter(Boolean).join(' · ');
-    r.extra.classList.toggle('alerta', tr.arranhando);
+    const quente = tr.temperaturaEmbreagem;
+    const embreagem = quente > TEMP_PERDA ? 'embreagem superaquecida: perdendo força, deixe esfriar'
+      : quente > TEMP_CHEIRO ? 'cheiro de embreagem queimando!'
+      : tr.patinando ? 'embreagem patinando' : '';
+    const pedalDuro = !tr.ligado && tr.vacuo < 0.35 ? 'pedal do freio duro: motor apagado, sem servo' : '';
+    r.extra.textContent = [`câmera: ${camera}`, pedida, embreagem, pedalDuro].filter(Boolean).join(' · ');
+    r.extra.classList.toggle('alerta', tr.arranhando || quente > TEMP_CHEIRO || !!pedalDuro);
 
     // Prova
     if (!prova.iniciada) {

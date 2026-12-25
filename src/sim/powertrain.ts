@@ -1,4 +1,5 @@
 import { CarConfig, RPM_PARA_RADS } from './carConfig';
+import { Pneu } from './pneu';
 
 /** Entrada do motorista, já normalizada. */
 export interface Comandos {
@@ -24,10 +25,15 @@ export interface EntradaRoda {
   noChao: boolean;
   /** Velocidade do ponto de contato na direção da roda (m/s). */
   vx: number;
-  /** Força máxima longitudinal disponível (elipse de atrito já descontada). */
-  fxMax: number;
+  /** Velocidade do ponto de contato para a esquerda da roda (m/s). */
+  vy: number;
   fz: number;
 }
+
+const TEMP_COFRE = 60;
+/** Acima disto a embreagem cheira a queimado; acima de TEMP_PERDA começa a perder capacidade. */
+export const TEMP_CHEIRO = 180;
+export const TEMP_PERDA = 240;
 
 export type EventoTrem = 'apagou' | 'pegou' | 'arranhou';
 
@@ -56,8 +62,8 @@ function interp(curva: [number, number][], x: number): number {
 }
 
 /**
- * Motor + embreagem + câmbio + diferencial aberto + giro das 4 rodas + força
- * longitudinal dos pneus. Roda em sub-passos (ex.: 1 kHz) porque o acoplamento
+ * Motor + embreagem + câmbio + diferencial aberto + giro das 4 rodas + forças
+ * dos pneus. Roda em sub-passos (ex.: 1 kHz) porque o acoplamento
  * embreagem/pneu é rígido. É puro (sem Rapier) para poder ser testado isolado.
  *
  * Ordem das rodas: 0 = dianteira esquerda, 1 = dianteira direita,
@@ -98,14 +104,27 @@ export class TremDeForca {
 
   // Rodas
   readonly omegaRoda = [0, 0, 0, 0];
-  private readonly cerda = [0, 0, 0, 0];
+  readonly pneus: Pneu[];
+  /** Forças médias dos pneus no último passo (N): para a frente e para a esquerda da roda. */
   readonly fx = [0, 0, 0, 0];
+  readonly fy = [0, 0, 0, 0];
+  readonly mz = [0, 0, 0, 0];
   readonly travada = [false, false, false, false];
+
+  /** Temperatura do disco de embreagem (°C). Patinar esquenta; quente demais, perde força. */
+  temperaturaEmbreagem = TEMP_COFRE;
+  /**
+   * Reserva de vácuo do servo-freio (0–1). O motor ligado repõe; cada pisada gasta. Com o motor
+   * apagado sobram 2 ou 3 pisadas com assistência, depois o pedal fica duro e o carro freia pouco.
+   */
+  vacuo = 1;
+  private freioAnterior = 0;
 
   readonly eventos: EventoTrem[] = [];
 
   constructor(cfg: CarConfig) {
     this.cfg = cfg;
+    this.pneus = [0, 1, 2, 3].map(() => new Pneu(cfg));
   }
 
   get rpm(): number {
@@ -212,10 +231,19 @@ export class TremDeForca {
     const solto = 1 - cmd.embreagem;
     const e = cfg.embreagem;
     const x = Math.min(1, Math.max(0, (solto - e.inicioPega) / (e.fimPega - e.inicioPega)));
-    this.capacidadeEmbreagem = e.torqueMax * Math.pow(x, e.expoente);
+    const perdaCalor = Math.min(0.5, Math.max(0, (this.temperaturaEmbreagem - TEMP_PERDA) / 300));
+    this.capacidadeEmbreagem = e.torqueMax * Math.pow(x, e.expoente) * (1 - perdaCalor);
+
+    // Servo-freio: a depressão do coletor (motor ligado, borboleta fechada) repõe a reserva.
+    const dt = dts * passos;
+    this.vacuo -= 0.3 * Math.max(0, cmd.freio - this.freioAnterior);
+    this.freioAnterior = cmd.freio;
+    if (this.ligado) this.vacuo += (1 - this.vacuo) * Math.min(1, dt * (0.4 + 1.6 * (1 - this.carga)));
+    this.vacuo = Math.min(1, Math.max(0, this.vacuo));
+    const servo = 0.3 + 0.7 * Math.min(1, this.vacuo / 0.35);
 
     // Freios (torque máximo por roda) + resistência à rolagem
-    const freio = cmd.freio * cmd.freio * 0.7 + cmd.freio * 0.3; // pedal levemente progressivo
+    const freio = (cmd.freio * cmd.freio * 0.7 + cmd.freio * 0.3) * servo; // pedal levemente progressivo
     const torqueFreio = [
       freio * cfg.freio.torqueMaxDianteiro,
       freio * cfg.freio.torqueMaxDianteiro,
@@ -231,6 +259,9 @@ export class TremDeForca {
     const eta = cfg.cambio.eficiencia;
 
     const fxSoma = [0, 0, 0, 0];
+    const fySoma = [0, 0, 0, 0];
+    const mzSoma = [0, 0, 0, 0];
+    let calor = 0; // J dissipados na embreagem neste passo
     let dvCarro = 0; // variação da velocidade do carro dentro do passo
     let somaEmbreagem = 0;
     let somaSemiEixo = 0;
@@ -238,30 +269,15 @@ export class TremDeForca {
     let patinou = false;
 
     for (let s = 0; s < passos; s++) {
-      // 1) Força longitudinal de cada pneu (modelo de cerdas: rigidez + amortecimento)
+      // 1) Pneus (longitudinal e lateral juntos, no mesmo círculo de atrito)
       const f = [0, 0, 0, 0];
       for (let i = 0; i < 4; i++) {
         const rd = rodas[i];
-        if (!rd.noChao || rd.fz <= 0) {
-          this.cerda[i] *= 0.9;
-          continue;
-        }
-        const vx = rd.vx + dvCarro;
-        const escorregamento = this.omegaRoda[i] * r - vx;
-        const kd = p.rigidezLongitudinal / Math.max(Math.abs(vx), 5);
-        this.cerda[i] += escorregamento * dts;
-        let fi = kd * escorregamento + p.rigidezCerdaLong * this.cerda[i];
-        let lim = rd.fxMax;
-        if (fi > lim || fi < -lim) {
-          // Passou do pico: deslizando de vez (patinando/travada) o atrito cai.
-          const sr = Math.abs(escorregamento) / Math.max(Math.abs(vx), 3);
-          const u = Math.min(1, Math.max(0, (sr - 0.12) / (0.6 - 0.12)));
-          lim *= 1 - p.quedaDeslize * u * u * (3 - 2 * u);
-          fi = Math.sign(fi) * lim;
-          const cmax = lim / p.rigidezCerdaLong;
-          this.cerda[i] = Math.min(cmax, Math.max(-cmax, this.cerda[i]));
-        }
-        f[i] = fi;
+        const pn = this.pneus[i];
+        pn.passo(dts, this.omegaRoda[i] * r, rd.vx + dvCarro, rd.vy, rd.noChao ? rd.fz : 0);
+        f[i] = pn.fx;
+        fySoma[i] += pn.fy;
+        mzSoma[i] += pn.mz;
       }
 
       // 2) Motor
@@ -286,6 +302,7 @@ export class TremDeForca {
         if (Math.abs(travar) > cap) patinou = true;
       }
       somaEmbreagem += Tc;
+      calor += Math.abs(Tc * (this.omegaMotor - G * this.omegaSaida)) * dts;
 
       // 5) Integra motor, saída do câmbio, semi-eixos e rodas
       this.omegaMotor += (dts * (Te - Tc)) / Ie;
@@ -346,7 +363,12 @@ export class TremDeForca {
       }
     }
 
-    for (let i = 0; i < 4; i++) this.fx[i] = fxSoma[i] / passos;
+    for (let i = 0; i < 4; i++) {
+      this.fx[i] = fxSoma[i] / passos;
+      this.fy[i] = fySoma[i] / passos;
+      this.mz[i] = mzSoma[i] / passos;
+    }
+    this.temperaturaEmbreagem += calor / e.capacidadeTermica + ((TEMP_COFRE - this.temperaturaEmbreagem) * dt) / e.resfriamento;
     this.absAtuando = this.abs.some((a) => a < 0.99);
     this.torqueEmbreagem = somaEmbreagem / passos;
     this.torqueSemiEixo = somaSemiEixo / passos;
@@ -362,7 +384,12 @@ export class TremDeForca {
     this.omegaRoda.fill(0);
     this.omegaSaida = 0;
     this.torcao = 0;
-    this.cerda.fill(0);
+    for (const pn of this.pneus) pn.reiniciar();
     this.fx.fill(0);
+    this.fy.fill(0);
+    this.mz.fill(0);
+    this.temperaturaEmbreagem = TEMP_COFRE;
+    this.vacuo = 1;
+    this.freioAnterior = 0;
   }
 }

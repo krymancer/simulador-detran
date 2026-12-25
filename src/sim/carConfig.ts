@@ -22,8 +22,11 @@ export interface CarConfig {
   bitolaTraseira: number;
 
   roda: {
-    raio: number;
+    raio: number;             // com o peso do carro em cima (raio de rolagem)
     inercia: number;          // kg·m² por roda (roda + pneu + parte do semi-eixo)
+    massa: number;            // kg não suspensos por roda (roda, pneu, cubo, freio, parte dos braços)
+    rigidezRadial: number;    // N/m — o pneu é uma mola antes da suspensão
+    amortecimentoRadial: number; // N·s/m
   };
 
   suspensao: {
@@ -32,6 +35,8 @@ export interface CarConfig {
     molaTraseira: number;
     amortecedorDianteiro: number; // N·s/m
     amortecedorTraseiro: number;
+    /** Amortecedor real é mais mole comprimindo que estendendo: fator na compressão (a extensão recebe 2 − fator). */
+    fatorCompressao: number;
     batenteCurso: number;     // abaixo desse comprimento, o batente entra
     batenteRigidez: number;
     /** Barra estabilizadora (rigidez na roda, N/m): resiste à diferença de compressão esquerda/direita. */
@@ -44,15 +49,13 @@ export interface CarConfig {
 
   pneu: {
     mu: number;               // coeficiente de atrito pico
-    /** Pacejka simplificado (lateral): F = D·sin(C·atan(B·α)) */
-    B: number;
-    C: number;
-    rigidezLongitudinal: number;   // N por unidade de slip ratio
-    rigidezCerdaLong: number;      // N/m — “cerda” para atrito estático (segurar na rampa)
-    rigidezCerdaLat: number;
+    rigidezSlip: number;      // força longitudinal por unidade de slip, dividida pela carga (1/slip)
+    rigidezDeriva: number;    // N/rad com a carga estática média (peso/4)
+    relaxacaoLong: number;    // m rodados até a força longitudinal se formar
+    relaxacaoLat: number;     // m rodados até a força lateral se formar
+    amortecimentoParado: number; // N·s/m, histerese da borracha com o carro quase parado
     resistenciaRolagem: number;    // Crr
     rastro: number;                // m, rastro pneumático (torque autoalinhante → FFB)
-    relaxacao: number;             // m, comprimento de relaxação lateral (o pneu leva ~isso para criar força)
     /** Perda de μ por carga: μ = mu·(1 − k·(Fz/Fz0 − 1)), Fz0 = peso/4. Pneu mais carregado agarra proporcionalmente menos. */
     sensibilidadeCarga: number;
     /** Quanto o atrito cai quando o pneu desliza de vez (travado/patinando): μ deslizando = mu·(1 − queda). */
@@ -62,6 +65,8 @@ export interface CarConfig {
   direcao: {
     voltasBatenteABatente: number; // voltas do volante do carro
     anguloMaxRoda: number;         // rad
+    /** Folga elástica (buchas, caixa): quanto as rodas abrem a curva por força lateral no eixo (rad/N). */
+    complacencia: number;
   };
 
   motor: {
@@ -89,6 +94,8 @@ export interface CarConfig {
     inicioPega: number;
     fimPega: number;
     expoente: number;
+    capacidadeTermica: number; // J/°C (disco + platô + face do volante do motor)
+    resfriamento: number;      // s, constante de tempo para voltar à temperatura do cofre
   };
 
   cambio: {
@@ -138,7 +145,7 @@ export const KWID: CarConfig = {
   bitolaDianteira: 1.39,
   bitolaTraseira: 1.38,
 
-  roda: { raio: 0.293, inercia: 0.9 }, // 165/70 R14
+  roda: { raio: 0.293, inercia: 0.9, massa: 28, rigidezRadial: 185000, amortecimentoRadial: 350 }, // 165/70 R14
 
   suspensao: {
     cursoMax: 0.3,
@@ -146,6 +153,7 @@ export const KWID: CarConfig = {
     molaTraseira: 16000,
     amortecedorDianteiro: 1700,
     amortecedorTraseiro: 1400,
+    fatorCompressao: 0.65,
     batenteCurso: 0.06,
     batenteRigidez: 150000,
     barraDianteira: 16000,
@@ -155,20 +163,19 @@ export const KWID: CarConfig = {
   },
 
   pneu: {
-    mu: 0.95,
-    B: 9,
-    C: 1.4,
-    rigidezLongitudinal: 40000,
-    rigidezCerdaLong: 60000,
-    rigidezCerdaLat: 60000,
+    mu: 0.92,
+    rigidezSlip: 18,
+    rigidezDeriva: 42000,
+    relaxacaoLong: 0.22,
+    relaxacaoLat: 0.4,
+    amortecimentoParado: 2200,
     resistenciaRolagem: 0.012,
     rastro: 0.035,
-    relaxacao: 0.35,
     sensibilidadeCarga: 0.12,
     quedaDeslize: 0.22,
   },
 
-  direcao: { voltasBatenteABatente: 3.0, anguloMaxRoda: (35 * Math.PI) / 180 },
+  direcao: { voltasBatenteABatente: 3.0, anguloMaxRoda: (35 * Math.PI) / 180, complacencia: 3.5e-6 },
 
   motor: {
     cilindros: 3,
@@ -190,7 +197,7 @@ export const KWID: CarConfig = {
     fluxoBorboleta: 23000,
   },
 
-  embreagem: { torqueMax: 135, inicioPega: 0.3, fimPega: 0.75, expoente: 1.6 },
+  embreagem: { torqueMax: 135, inicioPega: 0.3, fimPega: 0.75, expoente: 1.6, capacidadeTermica: 1000, resfriamento: 150 },
 
   cambio: {
     relacoes: [3.727, 2.048, 1.393, 1.029, 0.795],
@@ -232,7 +239,7 @@ export const MOBI: CarConfig = {
   eixoTraseiroZ: -1.405,
   bitolaDianteira: 1.41,
   bitolaTraseira: 1.4,
-  roda: { raio: 0.292, inercia: 0.95 }, // 175/65 R14
+  roda: { raio: 0.292, inercia: 0.95, massa: 30, rigidezRadial: 190000, amortecimentoRadial: 350 }, // 175/65 R14
   suspensao: {
     ...KWID.suspensao,
     molaDianteira: 23000,
@@ -243,7 +250,7 @@ export const MOBI: CarConfig = {
     barraTraseira: 6000,
   },
   // 2,5 voltas = 900°: casa 1:1 com o G29.
-  direcao: { voltasBatenteABatente: 2.5, anguloMaxRoda: (36 * Math.PI) / 180 },
+  direcao: { voltasBatenteABatente: 2.5, anguloMaxRoda: (36 * Math.PI) / 180, complacencia: 3.5e-6 },
   motor: {
     ...KWID.motor,
     cilindros: 4,
