@@ -10,7 +10,7 @@ import { lerMapa } from '../src/world/parser';
 /** Chão plano grande ou rampa com inclinação `graus` (subindo para +Z). */
 function mapaTeste(graus = 0): Simulacao {
   const raiz = new THREE.Group();
-  const chao = new THREE.Mesh(new THREE.BoxGeometry(400, 1, 400));
+  const chao = new THREE.Mesh(new THREE.BoxGeometry(1600, 1, 1600));
   chao.name = 'COL_chao';
   chao.rotation.x = -(graus * Math.PI) / 180;
   chao.position.y = -0.5 / Math.cos((graus * Math.PI) / 180);

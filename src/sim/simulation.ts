@@ -114,6 +114,7 @@ export class Simulacao {
 
   private sincronizarObstaculos(): void {
     for (const ob of this.obstaculos) {
+      if (ob.corpo.isSleeping()) continue; // ninguém encostou: continua onde estava
       const t = ob.corpo.translation();
       const r = ob.corpo.rotation();
       ob.o.x = t.x;
@@ -126,7 +127,7 @@ export class Simulacao {
       _m.compose(_p, qMundo, ob.o.objeto.getWorldScale(new THREE.Vector3()));
       const pai = ob.o.objeto.parent;
       if (pai) {
-        pai.updateMatrixWorld();
+        pai.updateWorldMatrix(true, false); // só a cadeia de pais, não o mapa inteiro
         _m.premultiply(_pai.copy(pai.matrixWorld).invert());
       }
       _m.decompose(ob.o.objeto.position, ob.o.objeto.quaternion, ob.o.objeto.scale);

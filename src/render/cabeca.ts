@@ -115,10 +115,10 @@ export class MovimentoCabeca {
     const vel = e.vel.length();
     const rua = Math.min(1.3, vel / 22);
 
-    this.desloc.x += (ruido(11.3, 0.3) * vib + ruido(2.1, 1.7) * 0.0012 * rua * rua) * k;
-    this.desloc.y += (ruido(13.7, 2.2) * vib * 1.3 + ruido(1.7, 0.4) * 0.0018 * rua * rua + ruido(9.1, 3.1) * 0.0004 * rua) * k;
+    this.desloc.x += (ruido(11.3, 0.3) * vib + ruido(2.1, 1.7) * 0.0006 * rua * rua) * k;
+    this.desloc.y += (ruido(13.7, 2.2) * vib * 1.3 + ruido(1.7, 0.4) * 0.0007 * rua * rua + ruido(9.1, 3.1) * 0.0004 * rua) * k;
     this.giro.z += ruido(12.9, 4.4) * vib * 0.9 * k;
-    this.giro.x += ruido(1.3, 5.1) * 0.0012 * rua * rua * k;
+    this.giro.x += ruido(1.3, 5.1) * 0.0006 * rua * rua * k;
 
     // 4) Trancos
     this.trancos = this.trancos.filter((tr) => t - tr.t0 < tr.dur);
