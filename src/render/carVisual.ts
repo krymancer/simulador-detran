@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { mergeGeometries, toCreasedNormals } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { Veiculo } from '../sim/vehicle';
+import { sombraDeContato } from './reflexos';
 
 /**
  * Visual do carro (Fiat Mobi estilizado), 100% procedural.
@@ -34,10 +35,10 @@ export interface EstadoVisual {
 // ---------------------------------------------------------------------------
 
 /** Cor da pintura (vermelho tipo "Montecarlo"). */
-const COR_PINTURA = 0xa8121a;
+const COR_PINTURA = 0xb3141c;
 const COR_PLASTICO = 0x161718;
 const COR_FORRO = 0x7c7973;      // teto/colunas por dentro
-const COR_ACABAMENTO = 0x3b3d41; // plástico interno escuro
+const COR_ACABAMENTO = 0x505357; // plástico interno escuro
 const COR_PELE = 0xc08a64;
 const COR_CAMISA = 0x34507a;
 
@@ -653,6 +654,10 @@ export class VisualCarro {
 
   private readonly matPintura: THREE.MeshPhysicalMaterial;
   private readonly matVidro: THREE.MeshStandardMaterial;
+  /** 1 = câmera dentro do carro: o vidro fica limpo (visto de fora ele é escuro). */
+  private readonly uDentro = { value: 0 };
+  /** Materiais que refletem o ambiente. */
+  private readonly refletores: THREE.MeshStandardMaterial[] = [];
   private readonly mFarol: THREE.MeshStandardMaterial;
   private readonly mLanterna: THREE.MeshStandardMaterial;
   private readonly mBreakLight: THREE.MeshStandardMaterial;
@@ -682,7 +687,7 @@ export class VisualCarro {
 
     // ------------------------------------------------------------ materiais
     this.matPintura = new THREE.MeshPhysicalMaterial({
-      color: COR_PINTURA, roughness: 0.36, metalness: 0.18, clearcoat: 0.8, clearcoatRoughness: 0.1,
+      color: COR_PINTURA, roughness: 0.42, metalness: 0.25, clearcoat: 1, clearcoatRoughness: 0.04,
       envMap: env, envMapIntensity: 0.9, side: THREE.DoubleSide,
     });
     this.matVidro = new THREE.MeshStandardMaterial({
@@ -696,7 +701,7 @@ export class VisualCarro {
     const borracha = new THREE.MeshStandardMaterial({ color: 0x1b1b1c, roughness: 0.92, map: texturaPneu() });
     const freioMat = new THREE.MeshStandardMaterial({ color: 0x4a4b4d, roughness: 0.5, metalness: 0.6 });
     const forroRoda = new THREE.MeshStandardMaterial({ color: 0x0a0a0a, roughness: 1, side: THREE.DoubleSide });
-    const painelMat = new THREE.MeshStandardMaterial({ color: 0x35373b, roughness: 0.8 });
+    const painelMat = new THREE.MeshStandardMaterial({ color: 0x4b4e53, roughness: 0.8 });
     const painelFaixa = new THREE.MeshStandardMaterial({ color: 0x55585e, roughness: 0.5, metalness: 0.3, envMap: env, envMapIntensity: 0.4 });
     const acab = new THREE.MeshStandardMaterial({ color: COR_ACABAMENTO, roughness: 0.85 });
     const tecido = new THREE.MeshStandardMaterial({ color: 0x4a4c52, roughness: 0.97 });
@@ -789,6 +794,9 @@ export class VisualCarro {
     prof.customProgramCacheKey = () => 'mobi-carroceria-prof';
     corpo.customDepthMaterial = prof;
     this.grupo.add(corpo);
+    const contato = sombraDeContato(MEIA_LARG * 2, Z_FRENTE - Z_TRAS);
+    contato.position.set(0, Y(0.012), (Z_FRENTE + Z_TRAS) / 2);
+    this.grupo.add(contato);
 
     // vidro: mesma superfície, só os triângulos da estufa
     {
@@ -808,9 +816,10 @@ export class VisualCarro {
       geoV.setIndex(idxV);
       this.matVidro.onBeforeCompile = (s) => {
         injetarVertice(s);
-        s.fragmentShader = comum + s.fragmentShader
+        s.uniforms.uDentro = this.uDentro;
+        s.fragmentShader = 'uniform float uDentro;\n' + comum + s.fragmentShader
           .replace('#include <clipping_planes_fragment>', '#include <clipping_planes_fragment>\n  if (janela(0.0) < 0.5) discard;')
-          .replace('#include <color_fragment>', '#include <color_fragment>\n  diffuseColor.a = gl_FrontFacing ? 0.42 : 0.12;');
+          .replace('#include <color_fragment>', '#include <color_fragment>\n  diffuseColor.a = mix(gl_FrontFacing ? 0.42 : 0.12, 0.03, uDentro);');
       };
       this.matVidro.customProgramCacheKey = () => 'mobi-vidro';
       const vidro = new THREE.Mesh(geoV, this.matVidro);
@@ -1312,6 +1321,23 @@ export class VisualCarro {
     this.desenharPainel(null);
   }
 
+  /** Troca o ambiente pintado pelo reflexo capturado da cena (já com o brilho do horário). */
+  definirReflexo(tex: THREE.Texture): void {
+    if (!this.refletores.length) {
+      this.grupo.traverse((o) => {
+        const mats = (o as THREE.Mesh).material;
+        for (const m of Array.isArray(mats) ? mats : mats ? [mats] : []) {
+          const ms = m as THREE.MeshStandardMaterial;
+          if (ms.envMap) this.refletores.push(ms);
+        }
+      });
+    }
+    for (const m of new Set(this.refletores)) {
+      m.envMap = tex;
+      m.needsUpdate = true;
+    }
+  }
+
   private lote(mat: THREE.Material, g: THREE.BufferGeometry): void {
     let l = this.lotes.get(mat);
     if (!l) this.lotes.set(mat, (l = []));
@@ -1524,7 +1550,7 @@ export class VisualCarro {
       m.quaternion.setFromUnitVectors(_cima, d.normalize());
     }
     this.motorista.visible = !e.cockpit;
-    this.matVidro.envMapIntensity = e.cockpit ? 0.25 : 1.0;
+    this.uDentro.value = e.cockpit ? 1 : 0;
 
     // pedais
     const ped = [e.embreagem, e.freio, e.acelerador];

@@ -15,6 +15,9 @@ import { FAIXAS } from './world/vias';
 import { carregarModelosCarros } from './world/modelosCarros';
 import { AREAS_LIVRES_FERROVIA_PX } from './world/ferrovia';
 import { alturaTerreno, METROS_POR_PX, px } from './world/autoescola';
+import { criarTufos, texturaDesgaste } from './world/acabamento';
+import { capturarReflexo } from './render/reflexos';
+import { Composicao } from './render/composicao';
 import { Treino } from './treino/treino';
 import type { AlvoCamera, Dispositivo } from './treino/tipos';
 import { GuiasTreino, UiTreino } from './render/treinoUi';
@@ -59,7 +62,9 @@ window.addEventListener('resize', () => {
   renderer.setSize(window.innerWidth, window.innerHeight);
   camera.aspect = window.innerWidth / window.innerHeight;
   camera.updateProjectionMatrix();
+  composicao.configurar(opcoes.valores.qualidade === 'alta');
 });
+const composicao = new Composicao(renderer, cena, camera);
 
 // ---------- Sistemas ----------
 const entrada = new Entrada();
@@ -83,6 +88,7 @@ function aplicarQualidade(c: Config): void {
   const dpr = window.devicePixelRatio || 1;
   renderer.setPixelRatio(c.qualidade === 'baixa' ? Math.min(dpr, 1) * 0.75 : c.qualidade === 'media' ? Math.min(dpr, 1.25) : Math.min(dpr, 2));
   renderer.setSize(window.innerWidth, window.innerHeight);
+  composicao.configurar(c.qualidade === 'alta');
   ceu.sol.castShadow = c.qualidade !== 'baixa';
   const tam = c.qualidade === 'alta' ? 2048 : 1024;
   if (ceu.sol.shadow.mapSize.x !== tam) {
@@ -151,6 +157,17 @@ function removerTrafego(): void {
   jogo.trafego = null;
 }
 let jogo: Jogo | null = null;
+
+/** Reflexo da cena no carro: refeito quando troca o mapa, o carro ou o horário. */
+let reflexo: { tex: THREE.Texture; horario: string; visual: VisualCarro } | null = null;
+function atualizarReflexo(): void {
+  if (!jogo || ceu.emTransicao || (reflexo && reflexo.horario === ceu.horario && reflexo.visual === jogo.visual)) return;
+  const ponto = jogo.mapa.spawn.posicao.clone().add(new THREE.Vector3(0, 1.3, -8));
+  const tex = capturarReflexo(renderer, cena, ponto, [jogo.visual.grupo, ...(jogo.trafego ? [jogo.trafego.grupo] : [])]);
+  jogo.visual.definirReflexo(tex);
+  reflexo?.tex.dispose();
+  reflexo = { tex, horario: ceu.horario, visual: jogo.visual };
+}
 
 function montarSemaforos(mapa: Mapa): Jogo['lampadas'] {
   const out: Jogo['lampadas'] = [];
@@ -265,8 +282,9 @@ async function mapaAutoescola(): Promise<THREE.Object3D> {
   const campos = await new THREE.TextureLoader().loadAsync(urlCampos);
   campos.colorSpace = THREE.NoColorSpace; // coberturas, não cores
   campos.anisotropy = renderer.capabilities.getMaxAnisotropy();
-  const raiz = criarMapaAutoescola({ campos });
+  const raiz = criarMapaAutoescola({ campos, desgaste: texturaDesgaste() });
   decorarAutoescola(raiz);
+  raiz.add(criarTufos(campos.image as HTMLImageElement));
   // Iluminação pública (antes de lerMapa: os postes viram sólidos). Fora do corredor do trem.
   const ilum = criarIluminacaoPublica(FAIXAS, {
     evitar: (x, z) => {
@@ -543,7 +561,20 @@ function atualizarCamera(dt: number, olharEntrada: number, olharTras: boolean): 
     camera.lookAt(camAlvo);
     camera.fov = modoCamera === 'cima' ? 45 : 60;
   }
+  if (dev.camera) {
+    camera.position.set(...dev.camera.pos);
+    camera.lookAt(...dev.camera.alvo);
+    camera.fov = dev.camera.fov ?? 60;
+  }
   camera.updateProjectionMatrix();
+}
+
+/** Ganchos para testar pelo console ou por um navegador automatizado (só no `npm run dev`). */
+const dev: { camera: { pos: [number, number, number]; alvo: [number, number, number]; fov?: number } | null } = { camera: null };
+if (import.meta.env.DEV) {
+  Object.assign(window, {
+    __dev: Object.defineProperty(Object.assign(dev, { ceu, opcoes, renderer, cena, cam: camera, px, alturaTerreno }), 'jogo', { get: () => jogo }),
+  });
 }
 
 // ---------- Teclas fora do jogo ----------
@@ -705,6 +736,7 @@ function quadro(agora: number): void {
     );
   }
   ceu.atualizarSombra(jogo.visual.grupo.position);
+  atualizarReflexo();
   atualizarCamera(dt, ent.olhar, ent.olharTras);
   // Som
   {
@@ -786,7 +818,7 @@ function quadro(agora: number): void {
   hud.avisoCalibracao(faltando.length ? `“${faltando[0].id.slice(0, 40)}” não tem mapeamento conhecido — configure em F2` : null);
 
   if (modoCamera === 'cockpit') jogo.espelhos.render(renderer, cena);
-  renderer.render(cena, camera);
+  composicao.render(ceu.horario === 'noite' ? 1 : ceu.horario === 'entardecer' ? 0.4 : 0);
 }
 
 // ---------- Toque: menus e tela cheia ----------

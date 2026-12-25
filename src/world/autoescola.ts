@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import grade from './autoescola/grade.json';
-import { materialChao } from './chaoShader';
+import { materialChao, materialGramado } from './chaoShader';
 
 /**
  * Pista da autoescola, gerada a partir da planta (imagem vista de cima) por
@@ -273,6 +273,8 @@ export interface OpcoesAutoescola {
   textura?: THREE.Texture;
   /** Campos do chão (campos.png): com eles o chão é desenhado no shader, nítido de perto. */
   campos?: THREE.Texture;
+  /** Trilhas de pneu e óleo das faixas (acabamento.ts). */
+  desgaste?: THREE.Texture;
 }
 
 export function criarMapaAutoescola(op: OpcoesAutoescola = {}): THREE.Group {
@@ -283,7 +285,7 @@ export function criarMapaAutoescola(op: OpcoesAutoescola = {}): THREE.Group {
   const altM = H * METROS_POR_PX;
 
   const matChao = op.campos
-    ? materialChao(op.campos, largM, altM)
+    ? materialChao(op.campos, largM, altM, op.desgaste)
     : new THREE.MeshStandardMaterial({ map: op.textura ?? null, color: op.textura ? 0xffffff : 0x3c3c3c, roughness: 0.92 });
   const matMeioFio = new THREE.MeshStandardMaterial({ color: 0xb8b3a8, roughness: 0.85 });
 
@@ -311,7 +313,7 @@ export function criarMapaAutoescola(op: OpcoesAutoescola = {}): THREE.Group {
   raiz.add(calcadas);
 
   // Gramado em volta da planta (mesma altura da calçada)
-  const matGrama = new THREE.MeshStandardMaterial({ color: 0x5f8a4c, roughness: 1 });
+  const matGrama = op.campos ? materialGramado() : new THREE.MeshStandardMaterial({ color: 0x5f8a4c, roughness: 1 });
   const borda = 160;
   const faixas: [number, number, number, number][] = [
     [0, -(altM / 2 + borda / 2), largM + 2 * borda, borda],
